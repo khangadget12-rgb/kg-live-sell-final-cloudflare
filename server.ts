@@ -410,7 +410,7 @@ function isAllowedGoogleSheetsUrl(rawUrl: string): URL | null {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:') return null;
     const host = parsed.hostname.toLowerCase();
-    const allowedHosts = ['docs.google.com', 'sheets.google.com', 'spreadsheets.google.com', 'sheets.googleapis.com'];
+    const allowedHosts = ['docs.google.com', 'sheets.googleapis.com'];
     if (!allowedHosts.includes(host)) return null;
     return parsed;
   } catch {
@@ -510,8 +510,8 @@ function buildCacheBustedSheetUrl(csvUrl: string): string {
   return parsed.toString();
 }
 
-function summarizeGoogleResponseBody(raw: string): string {
-  const compact = raw
+function summarizeGoogleResponseBody(body: string): string {
+  const withoutMarkup = body
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
@@ -519,77 +519,75 @@ function summarizeGoogleResponseBody(raw: string): string {
     .replace(/&amp;/gi, '&')
     .replace(/\s+/g, ' ')
     .trim();
-  return compact.slice(0, 220);
+  return withoutMarkup.slice(0, 240);
 }
 
-async function fetchRajshahiCsv(csvUrls: string[]): Promise<string> {
-  if (csvUrls.length === 0) throw new Error('No supported Google Sheets CSV export URL could be generated. Re-save the latest Rajshahi spreadsheet URL in Settings.');
+async function fetchRajshahiCsv(csvUrl: string): Promise<string> {
+  const candidates = getGoogleSheetCsvCandidateUrls(csvUrl);
+  if (candidates.length === 0) throw new Error('Rajshahi Google Sheets URL is invalid. Open the sheet and copy its full editor URL, including the gid.');
 
   const failures: string[] = [];
-  for (const csvUrl of csvUrls) {
-    // Retry transient network/server failures, but do not repeatedly hammer a
-    // URL that Google has rejected with a client-side 4xx response.
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 18_000);
-      try {
-        const response = await fetch(buildCacheBustedSheetUrl(csvUrl), {
-          method: 'GET',
-          redirect: 'follow',
-          cache: 'no-store',
-          signal: controller.signal,
-          headers: {
-            Accept: 'text/csv,application/csv,text/plain;q=0.9,*/*;q=0.1',
-            'Cache-Control': 'no-cache, no-store, max-age=0',
-            Pragma: 'no-cache',
-          },
-        });
-        const body = await response.text();
-        const contentType = (response.headers.get('content-type') || '').toLowerCase();
-        const trimmed = body.trimStart().toLowerCase();
-        if (!response.ok) {
-          const detail = summarizeGoogleResponseBody(body);
-          failures.push(`HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
-          if (response.status >= 500 || response.status === 429) {
-            if (attempt === 0) {
-              await new Promise((resolve) => setTimeout(resolve, 700));
-              continue;
-            }
-          }
-          break;
-        }
-        if (contentType.includes('text/html') || trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html')) {
-          failures.push(`HTTP ${response.status}: Google returned an HTML page instead of CSV`);
-          break;
-        }
-        if (!body.trim()) {
-          failures.push(`HTTP ${response.status}: Google returned an empty CSV`);
-          break;
-        }
-        return body;
-      } catch (error) {
-        const failure = error instanceof Error ? error : new Error('Network request failed');
-        failures.push(failure.name === 'AbortError' ? 'Request timed out' : failure.message);
-        if (attempt === 0 && (failure.name === 'AbortError' || /fetch|network|timeout/i.test(failure.message))) {
-          await new Promise((resolve) => setTimeout(resolve, 700));
-          continue;
-        }
-        break;
-      } finally {
-        clearTimeout(timeout);
+  for (const candidateUrl of candidates) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const url = new URL(candidateUrl);
+      url.searchParams.set('_kg_live_scan', `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`);
+      const response = await fetch(url.toString(), {
+        method: 'GET',
+        redirect: 'follow',
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: {
+          Accept: 'text/csv,application/csv,text/plain;q=0.9,*/*;q=0.1',
+          'Cache-Control': 'no-cache, no-store, max-age=0',
+          Pragma: 'no-cache',
+        },
+      });
+
+      const body = await response.text();
+      if (!response.ok) {
+        const detail = summarizeGoogleResponseBody(body);
+        failures.push(`${url.pathname} returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
+        // Different Google export handlers sometimes accept a share URL
+        // differently; try the next handler for client errors as well.
+        continue;
       }
+
+      const trimmed = body.trimStart().toLowerCase();
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('text/html') || trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html')) {
+        failures.push(`${url.pathname} returned an HTML page, not CSV`);
+        continue;
+      }
+      if (!body.trim()) {
+        failures.push(`${url.pathname} returned an empty CSV`);
+        continue;
+      }
+      // The Visualization API sometimes wraps query errors in a JS response
+      // even with HTTP 200; never treat that as inventory data.
+      if (/google\.visualization\.query\.setresponse\s*\(/i.test(body) && /"status"\s*:\s*"error"/i.test(body)) {
+        failures.push(`${url.pathname} returned a Google Visualization query error`);
+        continue;
+      }
+      return body;
+    } catch (error) {
+      const failure = error instanceof Error
+        ? (error.name === 'AbortError' ? 'request timed out' : error.message)
+        : 'network request failed';
+      failures.push(`${new URL(candidateUrl).pathname}: ${failure}`);
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
-  const has400 = failures.some((item) => item.startsWith('HTTP 400'));
-  const has403 = failures.some((item) => item.startsWith('HTTP 403'));
-  const has404 = failures.some((item) => item.startsWith('HTTP 404'));
-  if (has400) {
-    throw new Error('Google rejected the Rajshahi CSV export (HTTP 400) using all supported export formats. The spreadsheet may have been restructured, the selected tab (gid) may have changed, or the saved published link may be outdated. Open the current sheet, copy its latest Share or Publish-to-web URL, and save that URL in Settings. Existing inventory was kept unchanged.');
-  }
-  if (has403) throw new Error('Google Sheets denied access (HTTP 403). Check the spreadsheet sharing/publishing permissions and confirm the Cloudflare Worker can access the published sheet. Existing inventory was kept unchanged.');
-  if (has404) throw new Error('Google Sheets could not find the saved spreadsheet or published ID (HTTP 404). The sheet may have been copied, deleted, or republished with a new link. Save the latest URL in Settings. Existing inventory was kept unchanged.');
-  throw new Error(`Could not fetch the Rajshahi Google Sheet. ${failures.slice(-3).join(' · ') || 'No valid CSV response was received.'} Existing inventory was kept unchanged.`);
+  const gid = new URL(candidates[0]).searchParams.get('gid') || '0';
+  const details = failures.slice(0, 3).join(' | ');
+  throw new Error(
+    `Rajshahi sheet CSV download failed for tab gid=${gid}. Tried ${candidates.length} Google export methods. ` +
+    `Check that this exact tab still exists and the spreadsheet is shared as “Anyone with the link — Viewer” (or published to the web). ` +
+    (details ? `Google response: ${details}` : 'Google did not return a usable CSV.')
+  );
 }
 
 async function syncRajshahiSheetNow(actorName?: string): Promise<{
@@ -623,21 +621,17 @@ async function syncRajshahiSheetNow(actorName?: string): Promise<{
         branchSummary = summarizeRajshahiBranchUnits(currentLaptops);
         summary = 'No Rajshahi live Google Sheet URL is configured. Existing inventory is unchanged.';
       } else {
-        const csvUrls = getGoogleSheetCsvCandidateUrls(sheetUrl);
-        if (csvUrls.length === 0 || !csvUrls.every((candidate) => isAllowedGoogleSheetsUrl(candidate))) {
-          throw new Error('Invalid Rajshahi Google Sheets URL. Use a docs.google.com spreadsheet link or a published-to-web link.');
+        const csvUrl = extractGoogleSheetCsvUrl(sheetUrl);
+        if (!csvUrl || !isAllowedGoogleSheetsUrl(csvUrl)) {
+          throw new Error('Invalid Rajshahi Google Sheets URL. Use a public docs.google.com spreadsheet URL.');
         }
 
-        const csvText = await fetchRajshahiCsv(csvUrls);
+        const csvText = await fetchRajshahiCsv(csvUrl);
         const rows = parseDelimitedRows(csvText);
         const validation = validateRajshahiSheetRows(rows);
         if (!validation.valid) {
-          if (validation.headerRow < 0) {
-            throw new Error('Rajshahi sheet structure was not recognized. The scanner could not find a header row containing Brand/Manufacturer and Model/Product Model. Keep one identifiable brand column, one model column, and separate RG, NM, JSM and CC stock columns. Existing inventory was kept unchanged.');
-          }
-          const missing = validation.missingColumns.length ? ` Missing branch stock columns: ${validation.missingColumns.join(', ')}.` : '';
-          const rowDetail = validation.dataRowCount === 0 ? ' No valid laptop data rows were found below the headers.' : ` ${validation.dataRowCount} valid laptop rows were found.`;
-          throw new Error(`Rajshahi sheet structure validation failed.${missing}${rowDetail} Recognized brand headings include Brand, Manufacturer and Company; model headings include Model, Product Model and Device Name. Branch headings may use RG/Rail Gate, NM/New Market, JSM/Jamal Supermarket and CC/City Center with Stock, Qty, Balance or Available. Existing inventory was kept unchanged.`);
+          const missing = validation.missingColumns.length ? ` Missing branch columns: ${validation.missingColumns.join(', ')}.` : '';
+          throw new Error(`Rajshahi sheet validation failed: ${validation.dataRowCount} valid laptop rows found.${missing} Required headers are Brand, Model, RG, NM, JSM and CC. Existing inventory was kept unchanged.`);
         }
 
         const normalized = normalizeCsvContent(csvText);
@@ -942,7 +936,7 @@ export async function startServer(options: { cloudflare?: boolean } = {}) {
     const sync = getRajshahiSyncStatus();
     res.json({
       ok: true,
-      version: '2.5.6',
+      version: '2.5.8',
       features: {
         monthlyBranchCalibration: true,
         adminSalesDeletion: true,

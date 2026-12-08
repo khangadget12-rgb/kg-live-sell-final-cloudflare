@@ -1,6 +1,6 @@
-# Khan Gadget — KG Live Sell (Cloudflare Edition 2.5.5)
+# Khan Gadget — KG Live Sell (Cloudflare Edition 2.5.8)
 
-Complete browser-deployed Cloudflare Workers release. Read `START-HERE-2.5.5.md` before deployment.
+Complete browser-deployed Cloudflare Workers release. Read `START-HERE-2.5.8.md` before deployment.
 
 ## Cloudflare architecture
 

@@ -302,9 +302,6 @@ export const StockSheetView: React.FC<StockSheetViewProps> = ({
                 {rajshahiSyncStatus.autoScanEnabled
                   ? `Active (scanning every ${rajshahiSyncStatus.intervalSeconds}s)`
                   : 'Paused (manual refresh only)'}
-                {!rajshahiSyncStatus.autoScanEnabled && canEdit && onOpenSettings && (
-                  <> · <button type="button" onClick={onOpenSettings} className="font-semibold text-teal-700 dark:text-teal-400 hover:underline">Enable continuous scanning in Settings</button></>
-                )}
                 {rajshahiSyncStatus.lastScanAt &&
                   ` · Last checked ${new Date(rajshahiSyncStatus.lastScanAt).toLocaleTimeString()}`}
                 {rajshahiSyncStatus.lastScanSummary &&

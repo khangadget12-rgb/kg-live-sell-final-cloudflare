@@ -429,6 +429,34 @@ export function runMigrations(): void {
     db.exec('CREATE INDEX IF NOT EXISTS idx_sales_status_date_branch ON sales(status, sold_at, branch)');
   }
 
+  if (!applied.has(8)) {
+    db.transaction(() => {
+      // The owner supplied the current Rajshahi inventory tab URL. Apply it
+      // once during this release so installations are not left pointing at an
+      // older/deleted spreadsheet URL. Admins can change it later in Settings.
+      const rajshahiSheetUrl = 'https://docs.google.com/spreadsheets/d/16NK8gtS4v717mkxYRiASWc4qYfYSurHuDvWWNjZpEmY/edit?gid=1520402465#gid=1520402465';
+      db.prepare(`
+        INSERT INTO app_settings (key, value) VALUES ('rajshahi_live_sheet_url', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      `).run(rajshahiSheetUrl);
+
+      const existingRajshahiSheet = db.prepare(
+        "SELECT id FROM google_sheets WHERE LOWER(name) LIKE '%rajshahi%' ORDER BY sort_order ASC, id ASC LIMIT 1"
+      ).get() as { id?: number } | undefined;
+      if (existingRajshahiSheet?.id) {
+        db.prepare('UPDATE google_sheets SET url = ? WHERE id = ?').run(rajshahiSheetUrl, existingRajshahiSheet.id);
+      }
+      // On a genuinely empty database, seedInitialData() runs immediately
+      // after migrations and creates the full default sheet list with this URL.
+
+      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
+        8,
+        'set_owner_supplied_rajshahi_sheet_tab',
+        new Date().toISOString()
+      );
+    })();
+  }
+
   // Store exported backup snapshots in the same SQLite-backed Durable Object.
   // Chunking keeps each individual SQL row well below the platform's row-size limit.
   db.exec(`
@@ -541,7 +569,7 @@ export function seedInitialData(): void {
   const sheetCount = (db.prepare('SELECT COUNT(*) as c FROM google_sheets').get() as { c: number }).c;
   if (sheetCount === 0) {
     const defaultSheets = [
-      { name: 'Rajshahi Sheet', branchLabel: 'Rajshahi (RG / NM / JSM / CC)', url: 'https://docs.google.com/spreadsheets/', sortOrder: 1 },
+      { name: 'Rajshahi Sheet', branchLabel: 'Rajshahi (RG / NM / JSM / CC)', url: 'https://docs.google.com/spreadsheets/d/16NK8gtS4v717mkxYRiASWc4qYfYSurHuDvWWNjZpEmY/edit?gid=1520402465#gid=1520402465', sortOrder: 1 },
       { name: 'Bogura Branch Sheet', branchLabel: 'Bogura Branch', url: 'https://docs.google.com/spreadsheets/', sortOrder: 2 },
       { name: 'Rangpur Sheet', branchLabel: 'Rangpur Branch', url: 'https://docs.google.com/spreadsheets/', sortOrder: 3 },
       { name: 'Dhaka Multiplan Sheet', branchLabel: 'Dhaka Multiplan', url: 'https://docs.google.com/spreadsheets/', sortOrder: 4 },

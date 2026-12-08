@@ -28,31 +28,6 @@ export interface SearchFilterState {
   onlyInStock: boolean;
 }
 
-export type LaptopPriceSortDirection = 'low-to-high' | 'high-to-low';
-
-/** Sort filtered laptops by the selected price basis without mutating the input. */
-export function sortLaptopsByPrice(
-  laptops: LaptopRecord[],
-  direction: LaptopPriceSortDirection,
-  priceField: SearchFilterState['priceField'] = 'discounted'
-): LaptopRecord[] {
-  const getPrice = (laptop: LaptopRecord): number => {
-    if (priceField === 'asking') return Number(laptop.askPrice) || 0;
-    if (priceField === 'border') return Number(laptop.borderPrice) || 0;
-    return Number(laptop.disPrice) || Number(laptop.askPrice) || 0;
-  };
-  const sign = direction === 'low-to-high' ? 1 : -1;
-  return [...laptops].sort((a, b) => {
-    const aPrice = getPrice(a);
-    const bPrice = getPrice(b);
-    // Missing/zero prices are always placed after priced inventory.
-    if (aPrice <= 0 && bPrice > 0) return 1;
-    if (bPrice <= 0 && aPrice > 0) return -1;
-    if (aPrice !== bPrice) return (aPrice - bPrice) * sign;
-    return `${a.brand} ${a.model}`.localeCompare(`${b.brand} ${b.model}`);
-  });
-}
-
 export const EMPTY_FILTERS: SearchFilterState = {
   query: '',
   priceField: 'discounted',
@@ -368,6 +343,39 @@ export function parseNaturalQuery(rawQuery: string): ParsedNaturalQuery {
     .filter((t) => t.length > 0);
 
   return { parsedFilters: parsed, tags, residualTokens };
+}
+
+export type LaptopPriceField = 'discounted' | 'asking' | 'border';
+export type LaptopPriceSortOrder = 'low_to_high' | 'high_to_low';
+
+/** Resolve the active price basis, including price-field terms in a smart query. */
+export function resolveLaptopPriceField(state: SearchFilterState): LaptopPriceField {
+  const parsedField = parseNaturalQuery(state.query).parsedFilters.priceField;
+  return state.priceField !== 'discounted' ? state.priceField : (parsedField ?? state.priceField);
+}
+
+/** Stable price sorting; records without a usable price remain at the end. */
+export function sortLaptopsByPrice(
+  laptops: LaptopRecord[],
+  priceField: LaptopPriceField,
+  order: LaptopPriceSortOrder
+): LaptopRecord[] {
+  const priceOf = (laptop: LaptopRecord): number => {
+    if (priceField === 'asking') return Number(laptop.askPrice) || 0;
+    if (priceField === 'border') return Number(laptop.borderPrice) || 0;
+    return Number(laptop.disPrice) || Number(laptop.askPrice) || 0;
+  };
+  const direction = order === 'low_to_high' ? 1 : -1;
+  return laptops
+    .map((laptop, index) => ({ laptop, index, price: priceOf(laptop) }))
+    .sort((a, b) => {
+      const aMissing = a.price <= 0;
+      const bMissing = b.price <= 0;
+      if (aMissing !== bMissing) return aMissing ? 1 : -1;
+      if (a.price !== b.price) return (a.price - b.price) * direction;
+      return a.index - b.index;
+    })
+    .map(({ laptop }) => laptop);
 }
 
 export function filterLaptops(

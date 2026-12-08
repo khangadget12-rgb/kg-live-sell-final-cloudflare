@@ -16,8 +16,6 @@ import {
   Link as LinkIcon,
   Eye,
   EyeOff,
-  ArrowUp,
-  ArrowDown,
 } from 'lucide-react';
 import { BRANCHES, LAPTOP_CATEGORIES } from '../lib/types';
 import type {
@@ -37,9 +35,10 @@ import {
   filterLaptops,
   getScopedStockStats,
   resolveEffectiveBranch,
+  resolveLaptopPriceField,
   sortLaptopsByPrice,
+  type LaptopPriceSortOrder,
   type SearchFilterState,
-  type LaptopPriceSortDirection,
 } from '../lib/smartSearch';
 import { api } from '../services/api';
 
@@ -99,7 +98,7 @@ export const LaptopFinderView: React.FC<LaptopFinderViewProps> = ({
   const [filters, setFilters] = useState<SearchFilterState>(EMPTY_FILTERS);
   const [suppressedKeys, setSuppressedKeys] = useState<Set<string>>(new Set());
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [priceSortDirection, setPriceSortDirection] = useState<LaptopPriceSortDirection>('low-to-high');
+  const [priceSortOrder, setPriceSortOrder] = useState<LaptopPriceSortOrder | 'default'>('default');
 
   // Price Visibility Eye Toggles (any user)
   const [showAsking, setShowAsking] = useState(preferences.showAskingPrice);
@@ -184,14 +183,16 @@ export const LaptopFinderView: React.FC<LaptopFinderViewProps> = ({
     [datasets, activeDatasetId]
   );
 
-  const { items: matchingLaptops, recognizedTags } = useMemo(
+  const filteredResult = useMemo(
     () => filterLaptops(datasetLaptops, filters, suppressedKeys),
     [datasetLaptops, filters, suppressedKeys]
   );
-  const filteredLaptops = useMemo(
-    () => sortLaptopsByPrice(matchingLaptops, priceSortDirection, filters.priceField),
-    [matchingLaptops, priceSortDirection, filters.priceField]
-  );
+  const recognizedTags = filteredResult.recognizedTags;
+  const activePriceField = useMemo(() => resolveLaptopPriceField(filters), [filters.priceField, filters.query]);
+  const filteredLaptops = useMemo(() => {
+    if (priceSortOrder === 'default') return filteredResult.items;
+    return sortLaptopsByPrice(filteredResult.items, activePriceField, priceSortOrder);
+  }, [filteredResult.items, activePriceField, priceSortOrder]);
 
   const effectiveBranch = useMemo(
     () => resolveEffectiveBranch(filters, suppressedKeys),
@@ -258,6 +259,7 @@ export const LaptopFinderView: React.FC<LaptopFinderViewProps> = ({
   const handleResetFilters = () => {
     setFilters(EMPTY_FILTERS);
     setSuppressedKeys(new Set());
+    setPriceSortOrder('default');
   };
 
   const toggleSelectLaptop = (id: string) => {
@@ -744,6 +746,46 @@ export const LaptopFinderView: React.FC<LaptopFinderViewProps> = ({
               </button>
             </div>
 
+            {/* Explicit price sorting controls (available to all users). */}
+            <div className="flex flex-wrap items-center gap-2 text-xs pt-2 border-t border-slate-100 dark:border-slate-800">
+              <span className="font-medium text-slate-500 dark:text-slate-400 mr-1">
+                Sort by {activePriceField === 'asking' ? 'Asking' : activePriceField === 'border' ? 'Border' : 'Discounted'} Price:
+              </span>
+              <button
+                type="button"
+                aria-pressed={priceSortOrder === 'low_to_high'}
+                onClick={() => setPriceSortOrder('low_to_high')}
+                className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
+                  priceSortOrder === 'low_to_high'
+                    ? 'border-teal-600 bg-teal-600 text-white'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                Price: Low to High ↑
+              </button>
+              <button
+                type="button"
+                aria-pressed={priceSortOrder === 'high_to_low'}
+                onClick={() => setPriceSortOrder('high_to_low')}
+                className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
+                  priceSortOrder === 'high_to_low'
+                    ? 'border-teal-600 bg-teal-600 text-white'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                Price: High to Low ↓
+              </button>
+              {priceSortOrder !== 'default' && (
+                <button
+                  type="button"
+                  onClick={() => setPriceSortOrder('default')}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  Default order
+                </button>
+              )}
+            </div>
+
             {/* 3 Price Eye Visibility Toggles (Available to all users) */}
             <div className="flex flex-wrap items-center gap-2 text-xs pt-2 border-t border-slate-100 dark:border-slate-800">
               <span className="font-medium text-slate-500 dark:text-slate-400 mr-1">Price Visibility:</span>
@@ -1193,25 +1235,7 @@ export const LaptopFinderView: React.FC<LaptopFinderViewProps> = ({
               {effectiveBranch ? ` (in ${effectiveBranch} branch)` : ''}
               {loadingDataset && ' · Loading dataset...'}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-slate-400 mr-1">Sort by price:</span>
-              <button
-                type="button"
-                aria-pressed={priceSortDirection === 'low-to-high'}
-                onClick={() => setPriceSortDirection('low-to-high')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold transition-colors ${priceSortDirection === 'low-to-high' ? 'border-teal-600 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300' : 'border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'}`}
-              >
-                <ArrowUp className="w-3.5 h-3.5" /> Low to High
-              </button>
-              <button
-                type="button"
-                aria-pressed={priceSortDirection === 'high-to-low'}
-                onClick={() => setPriceSortDirection('high-to-low')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold transition-colors ${priceSortDirection === 'high-to-low' ? 'border-teal-600 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300' : 'border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'}`}
-              >
-                <ArrowDown className="w-3.5 h-3.5" /> High to Low
-              </button>
-              <span className="mx-1 h-5 border-l border-slate-200 dark:border-slate-700" />
+            <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={handleSelectAllFiltered}

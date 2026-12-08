@@ -62,11 +62,9 @@ export function sanitizeSheetUrl(rawUrl: string): string {
 }
 
 /**
- * Build ordered CSV endpoints for both published and ordinary Google Sheets.
- * Google sometimes rejects the legacy /export endpoint after a tab/publish
- * change while the same spreadsheet remains readable through gviz (or vice
- * versa). The scanner tries these candidates in order and validates the data
- * before it is ever allowed to replace inventory.
+ * Return ordered CSV export methods for the exact spreadsheet tab referenced by
+ * a Google Sheets editor/share/published URL. Keeping the same gid across every
+ * candidate prevents a failed tab export from silently importing tab 0.
  */
 export function getGoogleSheetCsvCandidateUrls(rawUrl: string): string[] {
   const clean = sanitizeSheetUrl(rawUrl);
@@ -74,25 +72,21 @@ export function getGoogleSheetCsvCandidateUrls(rawUrl: string): string[] {
   try {
     const parsed = new URL(clean);
     const host = parsed.hostname.toLowerCase();
-    if (!['docs.google.com', 'sheets.google.com', 'spreadsheets.google.com'].includes(host)) return [];
+    if (!['docs.google.com', 'sheets.google.com'].includes(host)) return [];
 
     let gid = '0';
     const gidQuery = parsed.searchParams.get('gid');
-    if (gidQuery && /^\d+$/.test(gidQuery)) gid = gidQuery;
-    else if (parsed.hash) {
+    if (gidQuery && /^\d+$/.test(gidQuery)) {
+      gid = gidQuery;
+    } else if (parsed.hash) {
       const gidHash = parsed.hash.match(/gid=(\d+)/);
       if (gidHash) gid = gidHash[1];
     }
 
-    const candidates: string[] = [];
-    const add = (value: URL | string) => {
-      const url = String(value);
-      if (!candidates.includes(url)) candidates.push(url);
-    };
-
-    // Published-to-web URLs use a published ID, not the ordinary spreadsheet ID.
+    // Published-to-web IDs use /d/e/<published-id>/pubhtml. Do not treat the
+    // published ID as a normal spreadsheet ID.
     const publishedMatch = parsed.pathname.match(
-      /^\/spreadsheets\/d\/e\/([^/]+)\/(?:pubhtml|pub)\/?$/i
+      /^\/spreadsheets\/d\/e\/([^/]+)\/(?:pubhtml|pub|export)\/?$/i
     );
     if (publishedMatch) {
       const publishedId = publishedMatch[1];
@@ -100,38 +94,23 @@ export function getGoogleSheetCsvCandidateUrls(rawUrl: string): string[] {
       publishedCsv.searchParams.set('output', 'csv');
       publishedCsv.searchParams.set('gid', gid);
       publishedCsv.searchParams.set('single', 'true');
-      add(publishedCsv);
-      return candidates;
+      return [publishedCsv.toString()];
     }
 
-    // Preserve a directly supplied CSV URL as the first candidate.
-    if (
-      parsed.searchParams.get('output') === 'csv' ||
-      (parsed.pathname.endsWith('/export') && parsed.searchParams.get('format') === 'csv') ||
-      parsed.searchParams.get('tqx')?.toLowerCase().includes('out:csv')
-    ) {
-      add(parsed);
-    }
-
-    const match = parsed.pathname.match(/^\/spreadsheets\/d\/([a-zA-Z0-9_-]+)(?:\/|$)/);
-    if (!match || match[1] === 'e') return candidates;
+    const match = parsed.pathname.match(/^\/spreadsheets\/(?:u\/\d+\/)?d\/([a-zA-Z0-9_-]+)(?:\/|$)/);
+    if (!match || match[1] === 'e') return [];
     const sheetId = match[1];
+    const encodedGid = encodeURIComponent(gid);
+    const base = `https://docs.google.com/spreadsheets/d/${sheetId}`;
 
-    const exportUrl = new URL(`https://docs.google.com/spreadsheets/d/${sheetId}/export`);
-    exportUrl.searchParams.set('format', 'csv');
-    exportUrl.searchParams.set('gid', gid);
-    add(exportUrl);
-
-    const gvizUrl = new URL(`https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq`);
-    gvizUrl.searchParams.set('tqx', 'out:csv');
-    gvizUrl.searchParams.set('gid', gid);
-    add(gvizUrl);
-
-    // Never silently fall back to gid=0 when another tab was selected. A
-    // different tab could contain an archive with the same columns; importing
-    // it would be more dangerous than keeping the last known-good inventory.
-
-    return candidates;
+    // Google has more than one CSV export route. Try the standard download
+    // endpoint first, then Visualization API and a single-tab export variant.
+    // Every candidate preserves the exact requested gid.
+    return Array.from(new Set([
+      `${base}/export?format=csv&gid=${encodedGid}`,
+      `${base}/gviz/tq?tqx=out:csv&gid=${encodedGid}`,
+      `${base}/export?format=csv&gid=${encodedGid}&single=true`,
+    ]));
   } catch {
     return [];
   }
