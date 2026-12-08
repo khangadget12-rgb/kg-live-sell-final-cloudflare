@@ -16,6 +16,8 @@ import {
   Link as LinkIcon,
   Eye,
   EyeOff,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import { BRANCHES, LAPTOP_CATEGORIES } from '../lib/types';
 import type {
@@ -35,7 +37,9 @@ import {
   filterLaptops,
   getScopedStockStats,
   resolveEffectiveBranch,
+  sortLaptopsByPrice,
   type SearchFilterState,
+  type LaptopPriceSortDirection,
 } from '../lib/smartSearch';
 import { api } from '../services/api';
 
@@ -95,6 +99,7 @@ export const LaptopFinderView: React.FC<LaptopFinderViewProps> = ({
   const [filters, setFilters] = useState<SearchFilterState>(EMPTY_FILTERS);
   const [suppressedKeys, setSuppressedKeys] = useState<Set<string>>(new Set());
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [priceSortDirection, setPriceSortDirection] = useState<LaptopPriceSortDirection>('low-to-high');
 
   // Price Visibility Eye Toggles (any user)
   const [showAsking, setShowAsking] = useState(preferences.showAskingPrice);
@@ -179,9 +184,13 @@ export const LaptopFinderView: React.FC<LaptopFinderViewProps> = ({
     [datasets, activeDatasetId]
   );
 
-  const { items: filteredLaptops, recognizedTags } = useMemo(
+  const { items: matchingLaptops, recognizedTags } = useMemo(
     () => filterLaptops(datasetLaptops, filters, suppressedKeys),
     [datasetLaptops, filters, suppressedKeys]
+  );
+  const filteredLaptops = useMemo(
+    () => sortLaptopsByPrice(matchingLaptops, priceSortDirection, filters.priceField),
+    [matchingLaptops, priceSortDirection, filters.priceField]
   );
 
   const effectiveBranch = useMemo(
@@ -1184,7 +1193,25 @@ export const LaptopFinderView: React.FC<LaptopFinderViewProps> = ({
               {effectiveBranch ? ` (in ${effectiveBranch} branch)` : ''}
               {loadingDataset && ' · Loading dataset...'}
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-slate-400 mr-1">Sort by price:</span>
+              <button
+                type="button"
+                aria-pressed={priceSortDirection === 'low-to-high'}
+                onClick={() => setPriceSortDirection('low-to-high')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold transition-colors ${priceSortDirection === 'low-to-high' ? 'border-teal-600 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300' : 'border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'}`}
+              >
+                <ArrowUp className="w-3.5 h-3.5" /> Low to High
+              </button>
+              <button
+                type="button"
+                aria-pressed={priceSortDirection === 'high-to-low'}
+                onClick={() => setPriceSortDirection('high-to-low')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold transition-colors ${priceSortDirection === 'high-to-low' ? 'border-teal-600 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300' : 'border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'}`}
+              >
+                <ArrowDown className="w-3.5 h-3.5" /> High to Low
+              </button>
+              <span className="mx-1 h-5 border-l border-slate-200 dark:border-slate-700" />
               <button
                 type="button"
                 onClick={handleSelectAllFiltered}

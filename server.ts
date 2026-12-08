@@ -25,6 +25,7 @@ import {
 import {
   buildLiveSellMessage,
   extractGoogleSheetCsvUrl,
+  getGoogleSheetCsvCandidateUrls,
   formatLookingPercentage,
   sanitizeSheetUrl,
 } from './src/lib/formatters.ts';
@@ -409,7 +410,7 @@ function isAllowedGoogleSheetsUrl(rawUrl: string): URL | null {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:') return null;
     const host = parsed.hostname.toLowerCase();
-    const allowedHosts = ['docs.google.com', 'sheets.googleapis.com'];
+    const allowedHosts = ['docs.google.com', 'sheets.google.com', 'spreadsheets.google.com', 'sheets.googleapis.com'];
     if (!allowedHosts.includes(host)) return null;
     return parsed;
   } catch {
@@ -509,52 +510,86 @@ function buildCacheBustedSheetUrl(csvUrl: string): string {
   return parsed.toString();
 }
 
-async function fetchRajshahiCsv(csvUrl: string): Promise<string> {
-  let lastError: Error | null = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 18_000);
-    try {
-      const response = await fetch(buildCacheBustedSheetUrl(csvUrl), {
-        method: 'GET',
-        redirect: 'follow',
-        cache: 'no-store',
-        signal: controller.signal,
-        headers: {
-          Accept: 'text/csv,application/csv,text/plain;q=0.9,*/*;q=0.1',
-          'Cache-Control': 'no-cache, no-store, max-age=0',
-          Pragma: 'no-cache',
-        },
-      });
-      if (!response.ok) {
-        const error = new Error(`Google Sheets returned HTTP ${response.status}. Check that the Rajshahi sheet is published to the web or shared with viewers.`);
-        if (attempt === 0 && response.status >= 500) {
-          lastError = error;
+function summarizeGoogleResponseBody(raw: string): string {
+  const compact = raw
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return compact.slice(0, 220);
+}
+
+async function fetchRajshahiCsv(csvUrls: string[]): Promise<string> {
+  if (csvUrls.length === 0) throw new Error('No supported Google Sheets CSV export URL could be generated. Re-save the latest Rajshahi spreadsheet URL in Settings.');
+
+  const failures: string[] = [];
+  for (const csvUrl of csvUrls) {
+    // Retry transient network/server failures, but do not repeatedly hammer a
+    // URL that Google has rejected with a client-side 4xx response.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 18_000);
+      try {
+        const response = await fetch(buildCacheBustedSheetUrl(csvUrl), {
+          method: 'GET',
+          redirect: 'follow',
+          cache: 'no-store',
+          signal: controller.signal,
+          headers: {
+            Accept: 'text/csv,application/csv,text/plain;q=0.9,*/*;q=0.1',
+            'Cache-Control': 'no-cache, no-store, max-age=0',
+            Pragma: 'no-cache',
+          },
+        });
+        const body = await response.text();
+        const contentType = (response.headers.get('content-type') || '').toLowerCase();
+        const trimmed = body.trimStart().toLowerCase();
+        if (!response.ok) {
+          const detail = summarizeGoogleResponseBody(body);
+          failures.push(`HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
+          if (response.status >= 500 || response.status === 429) {
+            if (attempt === 0) {
+              await new Promise((resolve) => setTimeout(resolve, 700));
+              continue;
+            }
+          }
+          break;
+        }
+        if (contentType.includes('text/html') || trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html')) {
+          failures.push(`HTTP ${response.status}: Google returned an HTML page instead of CSV`);
+          break;
+        }
+        if (!body.trim()) {
+          failures.push(`HTTP ${response.status}: Google returned an empty CSV`);
+          break;
+        }
+        return body;
+      } catch (error) {
+        const failure = error instanceof Error ? error : new Error('Network request failed');
+        failures.push(failure.name === 'AbortError' ? 'Request timed out' : failure.message);
+        if (attempt === 0 && (failure.name === 'AbortError' || /fetch|network|timeout/i.test(failure.message))) {
           await new Promise((resolve) => setTimeout(resolve, 700));
           continue;
         }
-        throw error;
+        break;
+      } finally {
+        clearTimeout(timeout);
       }
-      const text = await response.text();
-      const trimmed = text.trimStart().toLowerCase();
-      const contentType = (response.headers.get('content-type') || '').toLowerCase();
-      if (contentType.includes('text/html') || trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html')) {
-        throw new Error('Google returned an HTML page instead of CSV. Publish the Rajshahi tab as CSV and enable automatic republishing.');
-      }
-      if (!text.trim()) throw new Error('Google returned an empty CSV. Existing inventory was kept unchanged.');
-      return text;
-    } catch (error) {
-      lastError = error instanceof Error ? error : new Error('Failed to download Rajshahi Google Sheet.');
-      if (attempt === 0 && (lastError.name === 'AbortError' || /fetch|network|timeout|HTTP 5\d\d/i.test(lastError.message))) {
-        await new Promise((resolve) => setTimeout(resolve, 700));
-        continue;
-      }
-      throw lastError;
-    } finally {
-      clearTimeout(timeout);
     }
   }
-  throw lastError || new Error('Could not fetch the Rajshahi Google Sheet.');
+
+  const has400 = failures.some((item) => item.startsWith('HTTP 400'));
+  const has403 = failures.some((item) => item.startsWith('HTTP 403'));
+  const has404 = failures.some((item) => item.startsWith('HTTP 404'));
+  if (has400) {
+    throw new Error('Google rejected the Rajshahi CSV export (HTTP 400) using all supported export formats. The spreadsheet may have been restructured, the selected tab (gid) may have changed, or the saved published link may be outdated. Open the current sheet, copy its latest Share or Publish-to-web URL, and save that URL in Settings. Existing inventory was kept unchanged.');
+  }
+  if (has403) throw new Error('Google Sheets denied access (HTTP 403). Check the spreadsheet sharing/publishing permissions and confirm the Cloudflare Worker can access the published sheet. Existing inventory was kept unchanged.');
+  if (has404) throw new Error('Google Sheets could not find the saved spreadsheet or published ID (HTTP 404). The sheet may have been copied, deleted, or republished with a new link. Save the latest URL in Settings. Existing inventory was kept unchanged.');
+  throw new Error(`Could not fetch the Rajshahi Google Sheet. ${failures.slice(-3).join(' · ') || 'No valid CSV response was received.'} Existing inventory was kept unchanged.`);
 }
 
 async function syncRajshahiSheetNow(actorName?: string): Promise<{
@@ -588,17 +623,21 @@ async function syncRajshahiSheetNow(actorName?: string): Promise<{
         branchSummary = summarizeRajshahiBranchUnits(currentLaptops);
         summary = 'No Rajshahi live Google Sheet URL is configured. Existing inventory is unchanged.';
       } else {
-        const csvUrl = extractGoogleSheetCsvUrl(sheetUrl);
-        if (!csvUrl || !isAllowedGoogleSheetsUrl(csvUrl)) {
-          throw new Error('Invalid Rajshahi Google Sheets URL. Use a public docs.google.com spreadsheet URL.');
+        const csvUrls = getGoogleSheetCsvCandidateUrls(sheetUrl);
+        if (csvUrls.length === 0 || !csvUrls.every((candidate) => isAllowedGoogleSheetsUrl(candidate))) {
+          throw new Error('Invalid Rajshahi Google Sheets URL. Use a docs.google.com spreadsheet link or a published-to-web link.');
         }
 
-        const csvText = await fetchRajshahiCsv(csvUrl);
+        const csvText = await fetchRajshahiCsv(csvUrls);
         const rows = parseDelimitedRows(csvText);
         const validation = validateRajshahiSheetRows(rows);
         if (!validation.valid) {
-          const missing = validation.missingColumns.length ? ` Missing branch columns: ${validation.missingColumns.join(', ')}.` : '';
-          throw new Error(`Rajshahi sheet validation failed: ${validation.dataRowCount} valid laptop rows found.${missing} Required headers are Brand, Model, RG, NM, JSM and CC. Existing inventory was kept unchanged.`);
+          if (validation.headerRow < 0) {
+            throw new Error('Rajshahi sheet structure was not recognized. The scanner could not find a header row containing Brand/Manufacturer and Model/Product Model. Keep one identifiable brand column, one model column, and separate RG, NM, JSM and CC stock columns. Existing inventory was kept unchanged.');
+          }
+          const missing = validation.missingColumns.length ? ` Missing branch stock columns: ${validation.missingColumns.join(', ')}.` : '';
+          const rowDetail = validation.dataRowCount === 0 ? ' No valid laptop data rows were found below the headers.' : ` ${validation.dataRowCount} valid laptop rows were found.`;
+          throw new Error(`Rajshahi sheet structure validation failed.${missing}${rowDetail} Recognized brand headings include Brand, Manufacturer and Company; model headings include Model, Product Model and Device Name. Branch headings may use RG/Rail Gate, NM/New Market, JSM/Jamal Supermarket and CC/City Center with Stock, Qty, Balance or Available. Existing inventory was kept unchanged.`);
         }
 
         const normalized = normalizeCsvContent(csvText);

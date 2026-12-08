@@ -7,12 +7,13 @@ import {
   formatLookingPercentage,
   normalizeLookingWhileTyping,
   sanitizeSheetUrl,
+  getGoogleSheetCsvCandidateUrls,
   formatQuotationLine,
   buildQuotationText,
   buildLiveSellMessage,
   formatDurationShort,
 } from './formatters';
-import { parseDelimitedRows, parseRowsToLaptops } from './specParser';
+import { parseDelimitedRows, parseRowsToLaptops, validateRajshahiSheetRows } from './specParser';
 import {
   EMPTY_FILTERS,
   filterLaptops,
@@ -20,10 +21,11 @@ import {
   resolveEffectiveBranch,
   getScopedStockStats,
   computeBranchBrandBreakdown,
+  sortLaptopsByPrice,
 } from './smartSearch';
 import { evaluateRefillForLaptop } from './refillLogic';
 import { BRANCH_ORDER } from './types';
-import type { RefillAlertRecord } from './types';
+import type { LaptopRecord, RefillAlertRecord } from './types';
 
 test('branch order is strictly RG -> NM -> JSM -> CC', () => {
   assert.deepEqual(BRANCH_ORDER, ['RG', 'NM', 'JSM', 'CC']);
@@ -49,6 +51,61 @@ test('sanitizeSheetUrl strips chatgpt tracking parameters cleanly', () => {
   const clean = sanitizeSheetUrl(dirty);
   assert.equal(clean.includes('utm_source'), false);
   assert.equal(clean.startsWith('https://docs.google.com/spreadsheets/d/abc123/edit'), true);
+});
+
+test('Google Sheet URL candidates include both export formats for selected tab without switching tabs', () => {
+  const candidates = getGoogleSheetCsvCandidateUrls('https://docs.google.com/spreadsheets/d/testSheet123/edit?gid=445566#gid=445566');
+  assert.equal(candidates.length, 2);
+  assert.match(candidates[0], /\/export\?format=csv&gid=445566/);
+  assert.match(candidates[1], /\/gviz\/tq\?/);
+  assert.match(candidates[0], /gid=445566/);
+  assert.match(candidates[1], /gid=445566/);
+});
+
+test('published Google Sheet URL remains a published-ID URL and does not become a normal sheet export', () => {
+  const candidates = getGoogleSheetCsvCandidateUrls('https://docs.google.com/spreadsheets/d/e/pub123/pubhtml?gid=77');
+  assert.equal(candidates.length, 1);
+  assert.match(candidates[0], /\/d\/e\/pub123\/pub\?output=csv/);
+  assert.match(candidates[0], /gid=77/);
+});
+
+test('Rajshahi parser accepts renamed columns after a main sheet structure change', () => {
+  const rows = [
+    ['No', 'Manufacturer', 'Product Model', 'CPU', 'Storage/RAM', 'Display', 'Asking Price', 'Discounted Price', 'Border Price', 'RG Stock', 'New Market Quantity', 'Jamal Supermarket Balance', 'City Centre Available'],
+    ['1', 'Dell', 'Latitude 7420', 'Core i5-1145G7', '256GB / 16GB', '14 inch FHD', '55000', '52000', '48', '2', '1', '0', '3'],
+  ];
+  const validation = validateRajshahiSheetRows(rows);
+  assert.equal(validation.valid, true);
+  const laptops = parseRowsToLaptops(rows, { datasetId: 'rajshahi_main' });
+  assert.equal(laptops.length, 1);
+  assert.equal(laptops[0].brand, 'Dell');
+  assert.equal(laptops[0].model, 'Latitude 7420');
+  assert.deepEqual([laptops[0].rg, laptops[0].nm, laptops[0].jsm, laptops[0].cc], [2, 1, 0, 3]);
+});
+
+test('Rajshahi parser accepts grouped two-row branch headers', () => {
+  const rows = [
+    ['Inventory Register', '', '', '', '', '', '', '', '', ''],
+    ['No', 'Brand', 'Model', 'Processor', 'ROM/RAM', 'Display', 'RG', 'NM', 'Jamal Supermarket', 'City Center'],
+    ['', '', '', '', '', '', 'Stock', 'Stock', 'Stock', 'Stock'],
+    ['1', 'Lenovo', 'ThinkPad T14', 'Core i5-1135G7', '512GB / 16GB', '14 inch FHD', '4', '2', '1', '3'],
+  ];
+  const validation = validateRajshahiSheetRows(rows);
+  assert.equal(validation.valid, true);
+  assert.equal(validation.dataRowCount, 1);
+  const laptops = parseRowsToLaptops(rows, { datasetId: 'rajshahi_main' });
+  assert.equal(laptops.length, 1);
+  assert.deepEqual([laptops[0].rg, laptops[0].nm, laptops[0].jsm, laptops[0].cc], [4, 2, 1, 3]);
+});
+
+test('Laptop Finder price sort orders low-to-high and high-to-low without mutating the list', () => {
+  const makeLaptop = (id: string, price: number) => ({
+    id, brand: 'Test', model: id, disPrice: price, askPrice: price + 1000, borderPrice: price - 1000,
+  } as unknown as LaptopRecord);
+  const original = [makeLaptop('C', 70000), makeLaptop('A', 30000), makeLaptop('B', 50000)];
+  assert.deepEqual(sortLaptopsByPrice(original, 'low-to-high').map((item) => item.id), ['A', 'B', 'C']);
+  assert.deepEqual(sortLaptopsByPrice(original, 'high-to-low').map((item) => item.id), ['C', 'B', 'A']);
+  assert.deepEqual(original.map((item) => item.id), ['C', 'A', 'B']);
 });
 
 test('specParser accurately parses real Rajshahi stock sheet with exact totals', () => {

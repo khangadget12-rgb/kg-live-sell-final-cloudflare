@@ -322,52 +322,117 @@ function normalizeStockHeader(value: string): string {
 
 function findHeaderIndex(headers: string[], accepted: string[]): number {
   const normalized = headers.map(normalizeStockHeader);
-  return normalized.findIndex((header) => accepted.includes(header));
+  return normalized.findIndex((header) => accepted.includes(header) || accepted.some((alias) => alias.length >= 4 && header.includes(alias)));
+}
+
+const BRAND_HEADER_ALIASES = ['brand', 'brandname', 'laptopbrand', 'laptopbrandname', 'manufacturer', 'company', 'make'];
+const MODEL_HEADER_ALIASES = ['model', 'modelname', 'laptopmodel', 'productmodel', 'productname', 'devicename', 'itemname', 'modelnumber', 'laptopname'];
+const BRANCH_SUBHEADER_ALIASES = ['stock', 'qty', 'quantity', 'units', 'balance', 'available', 'count', 'onhand', 'inhand'];
+
+function headerHasAlias(headers: string[], aliases: string[]): boolean {
+  return headers.some((header) => {
+    const normalized = normalizeStockHeader(header);
+    return aliases.includes(normalized) || aliases.some((alias) => alias.length >= 4 && normalized.includes(alias));
+  });
+}
+
+interface RajshahiHeaderLayout {
+  headerRow: number;
+  dataStartRow: number;
+  headers: string[];
+}
+
+function findRajshahiHeaderLayout(rows: string[][]): RajshahiHeaderLayout | null {
+  const branchCodes: BranchCode[] = ['RG', 'NM', 'JSM', 'CC'];
+  for (let i = 0; i < Math.min(rows.length, 15); i++) {
+    const current = rows[i] ?? [];
+    const currentNormalized = current.map(normalizeStockHeader);
+    const hasBrand = headerHasAlias(currentNormalized, BRAND_HEADER_ALIASES);
+    const hasModel = headerHasAlias(currentNormalized, MODEL_HEADER_ALIASES);
+    if (!hasBrand || !hasModel) continue;
+
+    const currentBranchCount = branchCodes.filter((branch) => findBranchStockColumn(current, branch) >= 0).length;
+    const next = rows[i + 1] ?? [];
+    const nextNormalized = next.map(normalizeStockHeader);
+    const nextLooksLikeSubheader = nextNormalized.some((value) => BRANCH_SUBHEADER_ALIASES.includes(value));
+
+    // Support grouped/two-row headers such as "Rail Gate" above "Stock", or
+    // an upper branch group row followed by stock/qty column labels. Fill
+    // merged-cell blanks only while carrying a recognized branch group.
+    if (i + 1 < rows.length && nextLooksLikeSubheader) {
+      const width = Math.max(current.length, next.length);
+      const combined: string[] = [];
+      let carriedBranchGroup = '';
+      for (let column = 0; column < width; column++) {
+        const upper = String(current[column] ?? '').trim();
+        const lower = String(next[column] ?? '').trim();
+        const upperNorm = normalizeStockHeader(upper);
+        const isBranchGroup = branchCodes.some((branch) => {
+          const aliases: Record<BranchCode, string[]> = {
+            RG: ['rg', 'rgbranch', 'railgate', 'railgaterg', 'railgatebranch', 'rajshahirailgate', 'rajshahirl'],
+            NM: ['nm', 'nmbranch', 'newmarket', 'newmarketnm', 'newmarketbranch', 'rajshahinewmarket'],
+            JSM: ['jsm', 'jsmbranch', 'jamalsupermarket', 'jamalsuperstore', 'jamalmarket', 'jamalsupermarketjsm'],
+            CC: ['cc', 'ccbranch', 'citycenter', 'citycentre', 'citycentercc', 'citycentrecc', 'citycenterbranch'],
+          };
+          return aliases[branch].includes(upperNorm) || aliases[branch].some((alias) => upperNorm.startsWith(alias));
+        });
+        if (isBranchGroup) carriedBranchGroup = upper;
+        else if (upper && !lower) carriedBranchGroup = '';
+        const prefix = isBranchGroup ? upper : (!upper && carriedBranchGroup && lower ? carriedBranchGroup : upper);
+        const label = isBranchGroup || (!upper && carriedBranchGroup && lower)
+          ? [prefix, lower].filter(Boolean).join(' ').trim()
+          : (upper || lower);
+        combined.push(label.trim());
+      }
+      if (branchCodes.every((branch) => findBranchStockColumn(combined, branch) >= 0)) {
+        return { headerRow: i, dataStartRow: i + 2, headers: combined };
+      }
+    }
+
+    if (currentBranchCount > 0) {
+      return { headerRow: i, dataStartRow: i + 1, headers: current };
+    }
+  }
+  return null;
 }
 
 function findRajshahiHeaderRow(rows: string[][]): number {
-  for (let i = 0; i < Math.min(rows.length, 15); i++) {
-    const normalized = rows[i].map(normalizeStockHeader);
-    const hasBrand = normalized.some((header) => ['brand', 'brandname', 'laptopbrand'].includes(header));
-    const hasModel = normalized.some((header) => ['model', 'modelname', 'laptopmodel', 'productmodel'].includes(header));
-    if (hasBrand && hasModel) return i;
-  }
-  return -1;
+  return findRajshahiHeaderLayout(rows)?.headerRow ?? -1;
 }
 
 function findBranchStockColumn(headers: string[], branch: BranchCode): number {
   const aliases: Record<BranchCode, string[]> = {
-    RG: ['rg', 'railgate', 'railgaterg', 'railgatebranch', 'rajshahirailgate', 'rajshahirl'],
-    NM: ['nm', 'newmarket', 'newmarketnm', 'newmarketbranch', 'rajshahinewmarket'],
-    JSM: ['jsm', 'jamalsupermarket', 'jamalsuperstore', 'jamalmarket', 'jamalsupermarketjsm'],
-    CC: ['cc', 'citycenter', 'citycentre', 'citycentercc', 'citycentrecc', 'citycenterbranch'],
+    RG: ['rg', 'rgbranch', 'railgate', 'railgaterg', 'railgatebranch', 'rajshahirailgate', 'rajshahirl'],
+    NM: ['nm', 'nmbranch', 'newmarket', 'newmarketnm', 'newmarketbranch', 'rajshahinewmarket'],
+    JSM: ['jsm', 'jsmbranch', 'jamalsupermarket', 'jamalsuperstore', 'jamalmarket', 'jamalsupermarketjsm'],
+    CC: ['cc', 'ccbranch', 'citycenter', 'citycentre', 'citycentercc', 'citycentrecc', 'citycenterbranch'],
   };
-  const suffixes = ['stock', 'qty', 'quantity', 'units', 'balance', 'available', 'count', 'onhand'];
+  const suffixes = ['stock', 'qty', 'quantity', 'units', 'unit', 'balance', 'available', 'count', 'onhand', 'inhand', 'inventory'];
   const normalized = headers.map(normalizeStockHeader);
   return normalized.findIndex((header) => {
     if (aliases[branch].includes(header)) return true;
     return aliases[branch].some((alias) =>
-      suffixes.some((suffix) => header === `${alias}${suffix}`)
+      header.includes(alias) && suffixes.some((suffix) => header.includes(suffix))
     );
   });
 }
 
 export function validateRajshahiSheetRows(rows: string[][]): { valid: boolean; headerRow: number; missingColumns: string[]; dataRowCount: number } {
-  const headerRow = findRajshahiHeaderRow(rows);
-  if (headerRow < 0) {
+  const layout = findRajshahiHeaderLayout(rows);
+  if (!layout) {
     return { valid: false, headerRow: -1, missingColumns: ['Brand', 'Model', 'RG', 'NM', 'JSM', 'CC'], dataRowCount: 0 };
   }
-  const headers = rows[headerRow];
+  const headers = layout.headers;
   const missingColumns = (['RG', 'NM', 'JSM', 'CC'] as BranchCode[])
     .filter((branch) => findBranchStockColumn(headers, branch) < 0);
-  const brandIndex = findHeaderIndex(headers, ['brand', 'brandname', 'laptopbrand']);
-  const modelIndex = findHeaderIndex(headers, ['model', 'modelname', 'laptopmodel', 'productmodel']);
-  const dataRowCount = rows.slice(headerRow + 1).filter((row) => {
+  const brandIndex = findHeaderIndex(headers, BRAND_HEADER_ALIASES);
+  const modelIndex = findHeaderIndex(headers, MODEL_HEADER_ALIASES);
+  const dataRowCount = rows.slice(layout.dataStartRow).filter((row) => {
     const brand = row[brandIndex]?.trim();
     const model = row[modelIndex]?.trim();
     return Boolean(brand && model && !brand.toLowerCase().startsWith('total') && !model.toLowerCase().startsWith('total'));
   }).length;
-  return { valid: missingColumns.length === 0 && dataRowCount > 0, headerRow, missingColumns, dataRowCount };
+  return { valid: missingColumns.length === 0 && dataRowCount > 0, headerRow: layout.headerRow, missingColumns, dataRowCount };
 }
 
 export interface SheetParseOptions {
@@ -385,10 +450,11 @@ export function parseRowsToLaptops(
 ): LaptopRecord[] {
   if (rows.length < 2) return [];
 
-  // Detect the header row even when the sheet contains a title/instructions above it.
-  const detectedHeaderIdx = findRajshahiHeaderRow(rows);
-  const headerIdx = detectedHeaderIdx >= 0 ? detectedHeaderIdx : 0;
-  const headers = rows[headerIdx].map((h) => h.trim().toLowerCase());
+  // Detect single-row and grouped/two-row headers, including title rows above them.
+  const detectedLayout = findRajshahiHeaderLayout(rows);
+  const headerIdx = detectedLayout?.headerRow ?? 0;
+  const dataStartRow = detectedLayout?.dataStartRow ?? headerIdx + 1;
+  const headers = (detectedLayout?.headers ?? rows[headerIdx]).map((h) => h.trim().toLowerCase());
   const findCol = (...candidates: string[]): number => {
     for (const cand of candidates) {
       const idx = headers.findIndex((h) => h === cand || h.includes(cand));
@@ -398,8 +464,8 @@ export function parseRowsToLaptops(
   };
 
   const colNo = findCol('no');
-  const colBrand = findCol('brand');
-  const colModel = findCol('model');
+  const colBrand = findHeaderIndex(headers, BRAND_HEADER_ALIASES);
+  const colModel = findHeaderIndex(headers, MODEL_HEADER_ALIASES);
   const colProc = findCol('processor', 'cpu');
   const colRomRam = findCol('rom/ram', 'storage', 'ram');
   const colDisplay = findCol('display');
@@ -429,7 +495,7 @@ export function parseRowsToLaptops(
   const results: LaptopRecord[] = [];
   let seq = 1;
 
-  for (let r = headerIdx + 1; r < rows.length; r++) {
+  for (let r = dataStartRow; r < rows.length; r++) {
     const row = rows[r];
     if (!row || row.length === 0) continue;
 

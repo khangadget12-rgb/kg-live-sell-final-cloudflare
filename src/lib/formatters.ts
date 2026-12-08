@@ -61,56 +61,84 @@ export function sanitizeSheetUrl(rawUrl: string): string {
   }
 }
 
-export function extractGoogleSheetCsvUrl(rawUrl: string): string | null {
+/**
+ * Build ordered CSV endpoints for both published and ordinary Google Sheets.
+ * Google sometimes rejects the legacy /export endpoint after a tab/publish
+ * change while the same spreadsheet remains readable through gviz (or vice
+ * versa). The scanner tries these candidates in order and validates the data
+ * before it is ever allowed to replace inventory.
+ */
+export function getGoogleSheetCsvCandidateUrls(rawUrl: string): string[] {
   const clean = sanitizeSheetUrl(rawUrl);
-  if (!clean) return null;
+  if (!clean) return [];
   try {
     const parsed = new URL(clean);
     const host = parsed.hostname.toLowerCase();
-    if (!['docs.google.com', 'sheets.google.com'].includes(host)) return null;
+    if (!['docs.google.com', 'sheets.google.com', 'spreadsheets.google.com'].includes(host)) return [];
 
     let gid = '0';
     const gidQuery = parsed.searchParams.get('gid');
-    if (gidQuery && /^\d+$/.test(gidQuery)) {
-      gid = gidQuery;
-    } else if (parsed.hash) {
+    if (gidQuery && /^\d+$/.test(gidQuery)) gid = gidQuery;
+    else if (parsed.hash) {
       const gidHash = parsed.hash.match(/gid=(\d+)/);
       if (gidHash) gid = gidHash[1];
     }
 
-    // Google "Publish to web" links use /d/e/<published-id>/pubhtml.
-    // They are not normal spreadsheet IDs: converting them to /d/e/export
-    // silently fetches the wrong document and leaves stock stale.
+    const candidates: string[] = [];
+    const add = (value: URL | string) => {
+      const url = String(value);
+      if (!candidates.includes(url)) candidates.push(url);
+    };
+
+    // Published-to-web URLs use a published ID, not the ordinary spreadsheet ID.
     const publishedMatch = parsed.pathname.match(
       /^\/spreadsheets\/d\/e\/([^/]+)\/(?:pubhtml|pub)\/?$/i
     );
     if (publishedMatch) {
       const publishedId = publishedMatch[1];
-      const pubUrl = new URL(`https://docs.google.com/spreadsheets/d/e/${publishedId}/pub`);
-      pubUrl.searchParams.set('output', 'csv');
-      pubUrl.searchParams.set('gid', gid);
-      pubUrl.searchParams.set('single', 'true');
-      return pubUrl.toString();
+      const publishedCsv = new URL(`https://docs.google.com/spreadsheets/d/e/${publishedId}/pub`);
+      publishedCsv.searchParams.set('output', 'csv');
+      publishedCsv.searchParams.set('gid', gid);
+      publishedCsv.searchParams.set('single', 'true');
+      add(publishedCsv);
+      return candidates;
     }
 
-    // Existing CSV endpoints are preserved, including published URLs that
-    // already carry output=csv and normal /export?format=csv links.
+    // Preserve a directly supplied CSV URL as the first candidate.
     if (
       parsed.searchParams.get('output') === 'csv' ||
       (parsed.pathname.endsWith('/export') && parsed.searchParams.get('format') === 'csv') ||
       parsed.searchParams.get('tqx')?.toLowerCase().includes('out:csv')
     ) {
-      return clean;
+      add(parsed);
     }
 
-    // Standard editor/share link: /spreadsheets/d/<sheet-id>/edit.
     const match = parsed.pathname.match(/^\/spreadsheets\/d\/([a-zA-Z0-9_-]+)(?:\/|$)/);
-    if (!match || match[1] === 'e') return null;
+    if (!match || match[1] === 'e') return candidates;
     const sheetId = match[1];
-    return `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv&gid=${encodeURIComponent(gid)}`;
+
+    const exportUrl = new URL(`https://docs.google.com/spreadsheets/d/${sheetId}/export`);
+    exportUrl.searchParams.set('format', 'csv');
+    exportUrl.searchParams.set('gid', gid);
+    add(exportUrl);
+
+    const gvizUrl = new URL(`https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq`);
+    gvizUrl.searchParams.set('tqx', 'out:csv');
+    gvizUrl.searchParams.set('gid', gid);
+    add(gvizUrl);
+
+    // Never silently fall back to gid=0 when another tab was selected. A
+    // different tab could contain an archive with the same columns; importing
+    // it would be more dangerous than keeping the last known-good inventory.
+
+    return candidates;
   } catch {
-    return null;
+    return [];
   }
+}
+
+export function extractGoogleSheetCsvUrl(rawUrl: string): string | null {
+  return getGoogleSheetCsvCandidateUrls(rawUrl)[0] ?? null;
 }
 
 export function formatLaptopTitle(brand: string, model: string): string {

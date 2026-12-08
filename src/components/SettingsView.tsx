@@ -693,7 +693,7 @@ Checks your public Rajshahi sheet in the background, validates all four branch s
             {syncConfigMsg && <span className="text-teal-700 dark:text-teal-400 font-semibold">{syncConfigMsg}</span>}
             {(syncConfigErr || rajshahiSyncStatus?.lastError) && <span className="text-red-600 dark:text-red-400 font-semibold">{syncConfigErr || rajshahiSyncStatus?.lastError}</span>}
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            Cloudflare scans in the background on the selected interval. Google can still take a few minutes to republish a changed Sheet. In Google Sheets, open File → Share → Publish to web → Published content &amp; settings and keep “Automatically republish when changes are made” enabled. Use a published /d/e/.../pubhtml link or a normal /d/.../edit link; both are supported.
+            Cloudflare scans in the background on the selected interval. Google can still take a few minutes to republish a changed Sheet. In Google Sheets, open File → Share → Publish to web → Published content &amp; settings and keep “Automatically republish when changes are made” enabled. Use a published /d/e/.../pubhtml link or a normal /d/.../edit link; both are supported. If a tab was renamed, deleted or replaced, copy the current link again so its gid points to the live Rajshahi tab. The scanner tries both CSV export formats and never silently switches to a different tab.
           </p>
           </div>
         </div>

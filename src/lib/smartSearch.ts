@@ -28,6 +28,31 @@ export interface SearchFilterState {
   onlyInStock: boolean;
 }
 
+export type LaptopPriceSortDirection = 'low-to-high' | 'high-to-low';
+
+/** Sort filtered laptops by the selected price basis without mutating the input. */
+export function sortLaptopsByPrice(
+  laptops: LaptopRecord[],
+  direction: LaptopPriceSortDirection,
+  priceField: SearchFilterState['priceField'] = 'discounted'
+): LaptopRecord[] {
+  const getPrice = (laptop: LaptopRecord): number => {
+    if (priceField === 'asking') return Number(laptop.askPrice) || 0;
+    if (priceField === 'border') return Number(laptop.borderPrice) || 0;
+    return Number(laptop.disPrice) || Number(laptop.askPrice) || 0;
+  };
+  const sign = direction === 'low-to-high' ? 1 : -1;
+  return [...laptops].sort((a, b) => {
+    const aPrice = getPrice(a);
+    const bPrice = getPrice(b);
+    // Missing/zero prices are always placed after priced inventory.
+    if (aPrice <= 0 && bPrice > 0) return 1;
+    if (bPrice <= 0 && aPrice > 0) return -1;
+    if (aPrice !== bPrice) return (aPrice - bPrice) * sign;
+    return `${a.brand} ${a.model}`.localeCompare(`${b.brand} ${b.model}`);
+  });
+}
+
 export const EMPTY_FILTERS: SearchFilterState = {
   query: '',
   priceField: 'discounted',
