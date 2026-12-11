@@ -10,6 +10,8 @@ import {
   getGoogleSheetCsvCandidateUrls,
   formatQuotationLine,
   buildQuotationText,
+  LAPTOP_SALAM_TEXT,
+  LAPTOP_SALAM_REPLY_TEXT,
   buildLiveSellMessage,
   formatDurationShort,
 } from './formatters';
@@ -140,7 +142,7 @@ test('branch-scoped stock stats and brand breakdown count only selected branch u
   );
 });
 
-test('quotation formatter outputs direct numbered lines without banner header or === divider', () => {
+test('quotation formatter adds singular availability intro and readable spacing', () => {
   const csvPath = path.resolve(process.cwd(), 'public/assets/aistudio/KG_Stock__Rajshahi_dcce8414');
   const laptops = parseRowsToLaptops(parseDelimitedRows(fs.readFileSync(csvPath, 'utf8')), { datasetId: 'rajshahi' });
   const thinkpad = laptops.find((l) => l.model.includes('ThinkPad E590'));
@@ -150,10 +152,29 @@ test('quotation formatter outputs direct numbered lines without banner header or
   assert.ok(line.includes('৳26,999'));
   assert.ok(line.includes('Used'));
 
-  const directQuote = buildQuotationText([thinkpad], 'discounted', 'south_asian');
-  assert.equal(directQuote.startsWith('1. Lenovo ThinkPad E590'), true);
-  assert.equal(directQuote.includes('Customer Quotation'), false);
-  assert.equal(directQuote.includes('====='), false);
+  const singleQuote = buildQuotationText([thinkpad], 'discounted', 'south_asian');
+  assert.equal(singleQuote, `This One Is Available Brother.....\n\n${line}`);
+  assert.equal(singleQuote.includes('Customer Quotation'), false);
+  assert.equal(singleQuote.includes('====='), false);
+});
+
+test('quotation formatter uses plural availability intro and blank lines between laptops', () => {
+  const csvPath = path.resolve(process.cwd(), 'public/assets/aistudio/KG_Stock__Rajshahi_dcce8414');
+  const laptops = parseRowsToLaptops(parseDelimitedRows(fs.readFileSync(csvPath, 'utf8')), { datasetId: 'rajshahi' });
+  const first = laptops.find((l) => l.model.includes('ThinkPad E590'));
+  const second = laptops.find((l) => l.model.includes('Latitude 5300'));
+  assert.ok(first);
+  assert.ok(second);
+  const firstLine = formatQuotationLine(1, first, 'discounted', 'south_asian');
+  const secondLine = formatQuotationLine(2, second, 'discounted', 'south_asian');
+  const quote = buildQuotationText([first, second], 'discounted', 'south_asian');
+  assert.equal(quote, `These Are Available Brother.....\n\n${firstLine}\n\n${secondLine}`);
+});
+
+test('Laptop Finder greeting copy texts use the requested salam and response wording', () => {
+  assert.equal(LAPTOP_SALAM_TEXT, 'Assalamu Alaikum');
+  assert.equal(LAPTOP_SALAM_REPLY_TEXT, 'Wa Alaikumus Salam wa Rahmatullahi wa Barakatuh');
+  assert.equal(buildQuotationText([], 'discounted'), '');
 });
 
 test('live sell formatter outputs exact branch codename, composer fields, location, rajshahi stock breakdown, and monthly branch totals', () => {

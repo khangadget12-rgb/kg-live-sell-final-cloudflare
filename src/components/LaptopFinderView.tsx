@@ -28,7 +28,12 @@ import type {
   UserPreferences,
   UserRole,
 } from '../lib/types';
-import { buildQuotationText, formatCurrency } from '../lib/formatters';
+import {
+  buildQuotationText,
+  formatCurrency,
+  LAPTOP_SALAM_TEXT,
+  LAPTOP_SALAM_REPLY_TEXT,
+} from '../lib/formatters';
 import {
   computeInventoryAnalytics,
   EMPTY_FILTERS,
@@ -118,6 +123,7 @@ export const LaptopFinderView: React.FC<LaptopFinderViewProps> = ({
   const [copyPriceMode, setCopyPriceMode] = useState<'discounted' | 'asking'>('discounted');
   const [copySource, setCopySource] = useState<'selected' | 'filtered'>('selected');
   const [copiedMode, setCopiedMode] = useState<'discounted' | 'asking' | null>(null);
+  const [copiedGreeting, setCopiedGreeting] = useState<'salam' | 'reply' | null>(null);
 
   // Dataset Import states
   const [importName, setImportName] = useState('');
@@ -315,7 +321,18 @@ export const LaptopFinderView: React.FC<LaptopFinderViewProps> = ({
       setCopiedMode(mode);
       setTimeout(() => setCopiedMode(null), 2000);
     } catch {
-      // Fallback ignored if clipboard blocked
+      // Clipboard access can be blocked by browser permissions or an insecure context.
+    }
+  };
+
+  const handleCopyGreeting = async (kind: 'salam' | 'reply') => {
+    const text = kind === 'salam' ? LAPTOP_SALAM_TEXT : LAPTOP_SALAM_REPLY_TEXT;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedGreeting(kind);
+      setTimeout(() => setCopiedGreeting(null), 2000);
+    } catch {
+      // Keep the copy controls available without interrupting the finder if clipboard is blocked.
     }
   };
 
@@ -1981,6 +1998,31 @@ export const LaptopFinderView: React.FC<LaptopFinderViewProps> = ({
               </button>
             </div>
 
+            <section className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-2">
+              <div>
+                <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">Quick Salam</h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">Copy a greeting or its reply separately.</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCopyGreeting('salam')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-teal-600 text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/40 text-xs font-semibold"
+                >
+                  {copiedGreeting === 'salam' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedGreeting === 'salam' ? 'Copied Salam!' : 'Copy Salam'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCopyGreeting('reply')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 text-xs font-semibold"
+                >
+                  {copiedGreeting === 'reply' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedGreeting === 'reply' ? 'Copied Reply!' : 'Copy Salam Reply'}</span>
+                </button>
+              </div>
+            </section>
+
             <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
                 <button
@@ -2040,7 +2082,7 @@ export const LaptopFinderView: React.FC<LaptopFinderViewProps> = ({
               rows={11}
               aria-label="Direct laptop list preview"
               value={copyPreviewText}
-              className="w-full p-3.5 text-xs font-mono leading-relaxed rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              className="w-full p-3.5 text-xs font-mono leading-7 whitespace-pre-wrap rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
             />
 
             <div className="flex flex-wrap items-center justify-end gap-2.5">

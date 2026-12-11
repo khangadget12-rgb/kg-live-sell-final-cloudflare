@@ -173,15 +173,26 @@ export function formatQuotationLine(
     .trim();
 }
 
+export const LAPTOP_SALAM_TEXT = 'Assalamu Alaikum';
+export const LAPTOP_SALAM_REPLY_TEXT = 'Wa Alaikumus Salam wa Rahmatullahi wa Barakatuh';
+
 export function buildQuotationText(
   laptops: LaptopRecord[],
   priceMode: 'discounted' | 'asking',
   currencyMode: 'south_asian' | 'international' = 'south_asian',
   includeSourceSheet = false
 ): string {
-  return laptops
-    .map((l, idx) => formatQuotationLine(idx + 1, l, priceMode, currencyMode, includeSourceSheet))
-    .join('\n');
+  if (laptops.length === 0) return '';
+
+  const intro = laptops.length === 1
+    ? 'This One Is Available Brother.....'
+    : 'These Are Available Brother.....';
+  const numberedLines = laptops.map((l, idx) =>
+    formatQuotationLine(idx + 1, l, priceMode, currencyMode, includeSourceSheet)
+  );
+
+  // A blank line between products keeps WhatsApp/Messenger messages readable.
+  return `${intro}\n\n${numberedLines.join('\n\n')}`;
 }
 
 export function formatAdapterKitLabel(rawAdapter: string): string {
